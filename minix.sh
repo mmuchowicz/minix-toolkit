@@ -17,6 +17,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 QEMU_CMD="${QEMU_CMD:-qemu-system-i386}"
 QEMU_EXTRA_ARGS=(-display curses)
 ZIP_CMD="${ZIP_CMD:-zip}"
+CLION_CMD="${CLION_CMD:-clion}"
+CLION_WSL_DISTRO="${CLION_WSL_DISTRO:-}"
 MINIX_DATE_FORMAT="${MINIX_DATE_FORMAT:-+%Y_%m_%d_%H_%M_%S}"
 
 MINIX_CUR_NAME="${MINIX_CUR_NAME:-minix203.img.cur}"
@@ -65,7 +67,6 @@ Użycie:
 Uwagi:
   - Uruchomienie menu oraz operacje na obrazach wymagają praw administratora
   - Polecenia help i status nie wymagają praw administratora
-  - Bez argumentów skrypt zachowuje dotychczasowe menu
 HELP
 }
 
@@ -114,24 +115,42 @@ ensure_source_image() {
         return 0
     fi
 
-# Sprawdź, czy istnieje obraz minixa, który posłuży jako źródło
     if ! command -v wget >/dev/null 2>&1; then
         die "Brak obrazu źródłowego '$MINIX_SOURCE_IMAGE_NAME' i polecenia wget"
         return 1
     fi
 
     echo "Brak domyślnego obrazu minixa ($MINIX_SOURCE_IMAGE_NAME), pobieram"
-    while ! wget -O "$MINIX_SOURCE_IMAGE_NAME" "$MINIX_SOURCE_URL"; do
+    local temporary
+    while true; do
+        temporary="$(mktemp "${MINIX_SOURCE_IMAGE_NAME}.part.XXXXXX")" || {
+            die "Nie można utworzyć pliku tymczasowego obok obrazu: $MINIX_SOURCE_IMAGE_NAME"
+            return 1
+        }
+        if wget -O "$temporary" "$MINIX_SOURCE_URL" && [[ -s "$temporary" ]]; then
+            mv -- "$temporary" "$MINIX_SOURCE_IMAGE_NAME" || {
+                rm -f -- "$temporary"
+                die "Nie można zapisać obrazu źródłowego: $MINIX_SOURCE_IMAGE_NAME"
+                return 1
+            }
+            return 0
+        fi
+        rm -f -- "$temporary"
         echo 'Nie udało się pobrać obrazu minixa'
-        read -r -p 'Naciśnij Enter, aby spróbować ponownie, lub Ctrl+C, aby przerwać'
+        read -r -p 'Naciśnij Enter, aby spróbować ponownie, lub Ctrl+C, aby przerwać' || return 1
     done
 }
 
-# Jeśli nie istnieje obraz roboczy, staje się nim oryginalny obraz minixa
 ensure_working_image() {
     ensure_source_image || return 1
     if [[ ! -f "$MINIX_CUR_NAME" ]]; then
-        cp -v -- "$MINIX_SOURCE_IMAGE_NAME" "$MINIX_CUR_NAME" || return 1
+        local temporary
+        temporary="$(mktemp "${MINIX_CUR_NAME}.part.XXXXXX")" || return 1
+        if ! cp -v -- "$MINIX_SOURCE_IMAGE_NAME" "$temporary"; then
+            rm -f -- "$temporary"
+            return 1
+        fi
+        mv -- "$temporary" "$MINIX_CUR_NAME" || { rm -f -- "$temporary"; return 1; }
     fi
 }
 
@@ -141,17 +160,22 @@ prepare_image_environment() {
     ensure_working_image || return 1
 }
 
+image_mountpoint() {
+    if [[ "$MINIX_USR_LOCAL_DIR" == /* ]]; then
+        printf '%s\n' "$MINIX_USR_LOCAL_DIR"
+    else
+        printf '%s/%s\n' "$MINIX_DATA_DIR" "$MINIX_USR_LOCAL_DIR"
+    fi
+}
+
 image_is_mounted() {
-    mount | grep -F -- "$PWD/$MINIX_CUR_NAME" >/dev/null 2>&1
+    mountpoint -q -- "$(image_mountpoint)"
 }
 
 run_minix() {
-    ensure_qemu || return 1
     "$QEMU_CMD" "${QEMU_EXTRA_ARGS[@]}" -drive "format=raw,file=$MINIX_CUR_NAME"
 }
 
-# Backupuje aktualny obraz
-# Tworzona jest kopia z nazwą podaną przez użytkownika
 # shellcheck disable=SC2120
 image_create_named_backup() {
 	  local backup_name
@@ -172,7 +196,6 @@ image_create_named_backup() {
         return $?
     fi
 
-    # Nazwa jest pojedynczym elementem ścieżki; nie pozwalamy na /, .. ani .
     if [[ "$backup_name" == */* || "$backup_name" == '.' || "$backup_name" == '..' ]]; then
         die 'Nieprawidłowa nazwa kopii. Podaj samą nazwę pliku, bez katalogów'
         return 1
@@ -187,8 +210,6 @@ image_create_named_backup() {
     echo "-> Utworzono kopię: $MINIX_BACKUP_DIR/$backup_name"
 }
 
-# Backupuje aktualny obraz
-# Tworzona jest kopia z nazwą zawierającą aktualną datę
 image_create_backup() {
     local backup_timestamp backup_filename backup_count oldest_backup
 
@@ -229,12 +250,42 @@ mount_image() {
     echo "-> Minix został zamontowany w katalogu $MINIX_USR_LOCAL_DIR"
 }
 
+report_mount_users() {
+    local mountpoint="$1"
+
+    printf '\nProcesy korzystające z punktu montowania %s:\n' "$mountpoint"
+    if command -v fuser >/dev/null 2>&1; then
+        fuser -vm "$mountpoint" 2>&1 || true
+    else
+        echo 'Nie znaleziono fuser, więc lista PID-ów jest niedostępna'
+        echo 'W innym terminalu WSL zainstaluj narzędzie poleceniem: sudo apt-get install psmisc'
+    fi
+
+    cat <<'HELP'
+Jak zwolnić montowanie:
+  1. Dla PID-u z powyższej listy sprawdź proces poleceniem: ps -fp PID
+  2. W terminalach znajdujących się w minix_usr przejdź poza ten katalog (np. cd ~)
+  3. Zamknij inne programy, pliki lub karty z minix_usr
+  4. Jeśli QEMU nadal działa, zakończ je przed kolejną operacją na obrazie.
+     Przy ekranie curses: Ctrl+A, następnie X
+HELP
+    printf '  5. Jeśli lista procesów jest pusta, sprawdź podmontowania: findmnt -R %q\n' "$mountpoint"
+    cat <<'HELP'
+  6. Naciśnij Enter, aby ponowić odmontowanie
+
+Nie używaj umount -l/-f ani kill -9: mogą ukryć problem lub naruszyć spójność obrazu
+HELP
+}
+
 umount_image() {
     require_root || return 1
+    local mountpoint
+    mountpoint="$(image_mountpoint)"
     if image_is_mounted; then
-        while ! umount "$PWD/$MINIX_CUR_NAME"; do
+        while ! umount -- "$mountpoint"; do
             echo 'Nie udało się odmontować obrazu'
-            read -r -p 'Zamknij procesy korzystające z minixa i naciśnij Enter, aby spróbować ponownie '
+            report_mount_users "$mountpoint"
+            read -r -p 'Po zwolnieniu procesów naciśnij Enter, aby spróbować ponownie: ' || return 1
         done
     fi
     echo "-> Minix został odmontowany z katalogu $MINIX_USR_LOCAL_DIR"
@@ -249,7 +300,6 @@ ensure_image_mounted() {
 action_start() {
     prepare_image_environment || return 1
     ensure_qemu || return 1
-    ensure_image_mounted || return 1
 
     # Obraz musi być odmontowany na czas pracy emulatora
     umount_image || return 1
@@ -269,7 +319,6 @@ action_start() {
 action_backup() {
     local backup_name="${1-}"
     prepare_image_environment || return 1
-    ensure_image_mounted || return 1
     umount_image || return 1
 
     if [[ "$backup_name" == '--auto' ]]; then
@@ -420,7 +469,7 @@ action_copy_image() {
         if [[ -d "$destination" ]]; then
             destination="$destination/minix203.img.final"
         fi
-        cp -v -- "$MINIX_CUR_NAME" "$destination"
+        copy_consistent_image "$destination"
         return $?
     fi
 
@@ -438,9 +487,24 @@ action_copy_image() {
         fi
         read -r -p 'Nazwa pliku [minix203.img.final]: ' target_name
         target_name="${target_name:-minix203.img.final}"
-        cp -v -- "$MINIX_CUR_NAME" "$selected_drive/$target_name"
+        copy_consistent_image "$selected_drive/$target_name"
         return $?
     done
+}
+
+copy_consistent_image() {
+    local destination="$1" was_mounted=0 copy_status=0
+    if image_is_mounted; then
+        was_mounted=1
+        umount_image || return 1
+    fi
+
+    cp -v -- "$MINIX_CUR_NAME" "$destination" || copy_status=$?
+
+    if (( was_mounted )); then
+        mount_image || return 1
+    fi
+    return "$copy_status"
 }
 
 action_status() {
@@ -456,7 +520,7 @@ action_status() {
     if command -v "$QEMU_CMD" >/dev/null 2>&1; then
         qemu_state='dostępne'
     fi
-    if mount | grep -F -- "$MINIX_DATA_DIR/$MINIX_CUR_NAME" >/dev/null 2>&1; then
+    if image_is_mounted; then
         mount_state='zamontowany (według tabeli mount)'
     fi
     if [[ -d "$auto_backup_dir" ]]; then
@@ -473,6 +537,32 @@ action_status() {
     printf '%-25s %s\n' 'Punkt montowania:' "$mount_state"
     printf '%-25s %s\n' 'Kopie automatyczne:' "$auto_backup_count"
     printf '%-25s %s\n' 'Kopie nazwane:' "$named_backup_count"
+}
+
+action_clion() {
+    local project_dir="$SCRIPT_DIR"
+    local distro_name wsl_project_dir
+
+    if ! command -v "$CLION_CMD" >/dev/null 2>&1; then
+        die "Nie odnaleziono launchera CLiona '$CLION_CMD'. Ustaw CLION_CMD w config/minix.conf"
+        return 1
+    fi
+
+    if [[ "${CLION_CMD,,}" == *.exe ]]; then
+        distro_name="${CLION_WSL_DISTRO:-${WSL_DISTRO_NAME:-}}"
+        if [[ -z "$distro_name" ]]; then
+            die 'Nie odnaleziono nazwy dystrybucji WSL. Ustaw CLION_WSL_DISTRO w config/minix.conf'
+            return 1
+        fi
+        wsl_project_dir="${SCRIPT_DIR//\//\\}"
+        project_dir="\\\\wsl.localhost\\$distro_name$wsl_project_dir"
+    fi
+
+    (
+        cd /mnt/c 2>/dev/null || cd /
+        nohup "$CLION_CMD" "$project_dir" </dev/null >/dev/null 2>&1 &
+    )
+    echo "Uruchomiono CLiona dla projektu: $SCRIPT_DIR"
 }
 
 run_menu() {
@@ -493,6 +583,7 @@ run_menu() {
         echo '== 4) Przywróć poprzednią wersję'
         echo '== 5) Wyeksportuj zmienione pliki do archiwum'
         echo '== 6) Przenieś aktualny obraz na nośnik zewnętrzny'
+        echo '== c) Otwórz projekt w CLionie'
         echo '== g) Uruchom gedit jako root'
         echo '== q) Zakończ pracę, idę spać.'
         read -r -p '== Wybór: ' choice
@@ -505,6 +596,7 @@ run_menu() {
             4) action_restore ;;
             5) action_export ;;
             6) action_copy_image ;;
+            c|C) action_clion ;;
             g|G)
                 if command -v gedit >/dev/null 2>&1; then
                     gedit &
@@ -542,11 +634,9 @@ main() {
             ;;
         menu)
             run_menu
-            return $?
             ;;
         start)
             action_start
-            return $?
             ;;
         backup)
             shift || true
@@ -554,12 +644,7 @@ main() {
                 die 'Użycie: minix.sh backup [NAZWA|--auto]'
                 return 2
             fi
-            if (( $# == 0 )); then
-                action_backup
-            else
-                action_backup "$1"
-            fi
-            return $?
+            action_backup "$@"
             ;;
         reset)
             shift || true
@@ -568,7 +653,6 @@ main() {
                 return 2
             fi
             action_reset "${1-}"
-            return $?
             ;;
         restore)
             shift || true
@@ -577,7 +661,6 @@ main() {
                 return 2
             fi
             action_restore "${1-}"
-            return $?
             ;;
         export)
             shift || true
@@ -586,7 +669,6 @@ main() {
                 return 2
             fi
             action_export
-            return $?
             ;;
         copy-image)
             shift || true
@@ -595,7 +677,6 @@ main() {
                 return 2
             fi
             action_copy_image "${1-}"
-            return $?
             ;;
         *)
             die "Nieznane polecenie: $command. Użyj './minix.sh help'"
@@ -604,4 +685,6 @@ main() {
     esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
