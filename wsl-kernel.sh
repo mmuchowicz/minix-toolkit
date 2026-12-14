@@ -7,8 +7,6 @@
 #   uninstall                usuń wpis kernel= z .wslconfig (powrót do jądra domyślnego)
 #   help
 #
-# Po install/uninstall konieczne jest:  wsl --shutdown
-#
 set -euo pipefail
 
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/${BASH_SOURCE[0]##*/}"
@@ -58,41 +56,41 @@ release_asset() {
     case $arch in
         x86_64)  printf 'kernel-minix-x86_64\n' ;;
         aarch64) printf 'kernel-minix-aarch64\n' ;;
-        *) die "nieobsługiwana architektura: $arch" ;;
+        *) die "Nieobsługiwana architektura: $arch" ;;
     esac
 }
 
 download_release_kernel() {
     local asset destination temporary
-    asset=$(release_asset) || die 'nie można dobrać jądra dla tej architektury'
+    asset=$(release_asset) || die 'Nie można dobrać jądra dla tej architektury'
     command -v wget >/dev/null 2>&1 || die 'Do pobrania jądra wymagane jest wget'
-    mkdir -p -- "$DOWNLOAD_DIR" || die "nie można utworzyć katalogu pobierania: $DOWNLOAD_DIR"
+    mkdir -p -- "$DOWNLOAD_DIR" || die "Nie można utworzyć katalogu pobierania: $DOWNLOAD_DIR"
     temporary=$(mktemp -d "$DOWNLOAD_DIR/.download.XXXXXX") \
-        || die "nie można utworzyć tymczasowego katalogu pobierania w $DOWNLOAD_DIR"
+        || die "Nie można utworzyć tymczasowego katalogu pobierania w $DOWNLOAD_DIR"
 
-    info "Pobieram jądro dla $(uname -m) z GitHub Releases" >&2
+    info "Pobieram jądro dla $(uname -m) z GitHub Release" >&2
     if ! wget -q -O "$temporary/$asset" "${RELEASE_BASE_URL%/}/$asset" \
         || ! wget -q -O "$temporary/$asset.sha256" "${RELEASE_BASE_URL%/}/$asset.sha256"; then
         rm -rf -- "$temporary"
-        die "nie udało się pobrać jądra lub sumy kontrolnej z GitHub Release"
+        die "Nie udało się pobrać jądra lub sumy kontrolnej z GitHub Release"
     fi
     if ! awk -v asset="$asset" '
         NF != 2 || length($1) != 64 || $1 !~ /^[[:xdigit:]]+$/ || $2 != asset { exit 1 }
         END { if (NR != 1) exit 1 }
     ' "$temporary/$asset.sha256"; then
         rm -rf -- "$temporary"
-        die 'manifest SHA-256 wydania jest nieprawidłowy'
+        die 'Manifest SHA-256 wydania jest nieprawidłowy'
     fi
     if ! ( cd "$temporary" && sha256sum -c "$asset.sha256" ) >/dev/null; then
         rm -rf -- "$temporary"
-        die 'suma SHA-256 pobranego jądra jest nieprawidłowa'
+        die 'Suma SHA-256 pobranego jądra jest nieprawidłowa'
     fi
 
     destination="$DOWNLOAD_DIR/$asset"
     mv -f -- "$temporary/$asset" "$destination" \
-        || { rm -rf -- "$temporary"; die "nie można zapisać pobranego jądra: $destination"; }
+        || { rm -rf -- "$temporary"; die "Nie można zapisać pobranego jądra: $destination"; }
     mv -f -- "$temporary/$asset.sha256" "$destination.sha256" \
-        || { rm -rf -- "$temporary"; die "nie można zapisać sumy kontrolnej: $destination.sha256"; }
+        || { rm -rf -- "$temporary"; die "Nie można zapisać sumy kontrolnej: $destination.sha256"; }
     rm -rf -- "$temporary"
     printf '%s\n' "$destination"
 }
@@ -100,7 +98,7 @@ download_release_kernel() {
 win_home() {
     local p
     p=$( cd /mnt/c && cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r' ) || true
-    [[ -n $p ]] || die "nie można ustalić katalogu użytkownika Windows (cmd.exe niedostępny?)"
+    [[ -n $p ]] || die "Nie można ustalić katalogu użytkownika Windows"
     wslpath -u "$p"
 }
 
@@ -179,19 +177,19 @@ cmd_install() {
     local src
     case "${1:-}" in
         --latest)
-            [[ $# == 1 ]] || die 'użycie: install --latest'
-            src=$(download_release_kernel) || die 'nie udało się pobrać jądra z GitHub Release'
+            [[ $# == 1 ]] || die 'Użycie: install --latest'
+            src=$(download_release_kernel) || die 'Nie udało się pobrać jądra z GitHub Release'
             ;;
         --from)
-            [[ $# == 2 && -n ${2:-} ]] || die 'użycie: install --from PLIK'
+            [[ $# == 2 && -n ${2:-} ]] || die 'Użycie: install --from PLIK'
             src=$2
             ;;
-        *) die 'użyj: install --latest albo install --from PLIK' ;;
+        *) die 'Użyj: install --latest albo install --from PLIK' ;;
     esac
-    [[ -f $src ]] || die "brak pliku jądra: $src"
+    [[ -f $src ]] || die "Brak pliku jądra: $src"
     if [[ -f $src.sha256 ]]; then
         ( cd "$(dirname "$src")" && sha256sum -c "$(basename "$src").sha256" ) \
-            || die "suma kontrolna się nie zgadza"
+            || die "Suma kontrolna się nie zgadza"
     fi
 
     local home dest_dir hash dest dest_win value conf
@@ -212,7 +210,7 @@ cmd_install() {
     info "Wpis w $(wslpath -w "$conf"):"
     grep -i '^kernel' "$conf" | tr -d '\r' | sed 's/^/     /'
     echo
-    echo "Teraz w PowerShellu lub CMD wykonaj:  wsl --shutdown"
+    echo "Teraz wpisz w wierszu poleceń:  wsl.exe --shutdown"
     echo "Potem otwórz WSL ponownie i sprawdź:  $(script_command) check"
 }
 
@@ -224,7 +222,7 @@ backup_wslconfig() {
         backup="$file.bak-$(date +%Y%m%d%H%M%S)-$suffix"
         suffix=$((suffix + 1))
     done
-    cp -p -- "$file" "$backup" || die "nie udało się utworzyć kopii konfiguracji: $backup"
+    cp -p -- "$file" "$backup" || die "Nie udało się utworzyć kopii konfiguracji: $backup"
     info "Kopia konfiguracji: $backup"
 }
 
@@ -235,7 +233,7 @@ cmd_uninstall() {
     backup_wslconfig "$conf"
     wslconfig_unset_kernel "$conf"
     info "Usunięto wpis kernel= z $(wslpath -w "$conf")"
-    echo "Teraz w PowerShellu lub CMD wykonaj:  wsl --shutdown"
+    echo "Teraz wpisz w wierszu poleceń:  wsl.exe --shutdown"
 }
 
 cmd_help() { sed -n '3,10{s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; }
