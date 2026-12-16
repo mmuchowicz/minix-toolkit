@@ -36,10 +36,10 @@ case "$MINIX_PROFILE" in
         MINIX_SOURCE_IMAGE_SIZE_BYTES="${MINIX_SOURCE_IMAGE_SIZE_BYTES:-0}"
         MINIX_SOURCE_SHA256="${MINIX_SOURCE_SHA256:-}"
         MINIX_QEMU_DRIVE_OPTIONS="${MINIX_QEMU_DRIVE_OPTIONS:-format=raw}"
-        MINIX_USR_LOCAL_DIR="${MINIX_USR_LOCAL_DIR:-minix_usr}"
+        MINIX_USR_LOCAL_DIR="${MINIX_USR_LOCAL_DIR:-root}"
         MINIX_FILESYSTEM_TYPE="${MINIX_FILESYSTEM_TYPE:-minix}"
         MINIX_PARTITION_OFFSET="${MINIX_PARTITION_OFFSET:-1483776}"
-        MINIX_DATA_DIR="${MINIX_DATA_DIR:-$SCRIPT_DIR}"
+        MINIX_DATA_DIR="${MINIX_DATA_DIR:-$SCRIPT_DIR/data/minix203}"
         MINIX_BACKUP_DIR="${MINIX_BACKUP_DIR:-backups}"
         MINIX_IMAGE_PREFIX=minix203
         ;;
@@ -54,13 +54,13 @@ case "$MINIX_PROFILE" in
         MINIX_DATE_FORMAT="${MINIX_DATE_FORMAT:-+%Y_%m_%d_%H_%M_%S}"
         MINIX_CUR_NAME="${MINIX_CUR_NAME:-minix3-x86.img.cur}"
         MINIX_SOURCE_IMAGE_NAME="${MINIX_SOURCE_IMAGE_NAME:-minix3-x86.img.ori}"
-        MINIX_SOURCE_URL="${MINIX_SOURCE_URL:-https://github.com/mmuchowicz/minix-toolkit/releases/latest/download/minix3-x86.img.bz2}"
+        MINIX_SOURCE_URL="${MINIX_SOURCE_URL:-https://github.com/mmuchowicz/minix-toolkit/releases/download/minix3-x86-v1/minix3-x86.img.bz2}"
         MINIX_SOURCE_COMPRESSION="${MINIX_SOURCE_COMPRESSION:-bzip2}"
         MINIX_SOURCE_IMAGE_SIZE_BYTES="${MINIX_SOURCE_IMAGE_SIZE_BYTES:-2147483648}"
         MINIX_SOURCE_SHA256="${MINIX_SOURCE_SHA256:-}"
         MINIX_QEMU_DRIVE_OPTIONS="${MINIX_QEMU_DRIVE_OPTIONS:-format=raw}"
         QEMU_EXTRA_ARGS=(-m 256M -display curses)
-        MINIX_USR_LOCAL_DIR="${MINIX_USR_LOCAL_DIR:-minix3-x86/root}"
+        MINIX_USR_LOCAL_DIR="${MINIX_USR_LOCAL_DIR:-root}"
         MINIX_FILESYSTEM_TYPE="${MINIX_FILESYSTEM_TYPE:-}"
         MINIX_PARTITION_OFFSET="${MINIX_PARTITION_OFFSET:-}"
         MINIX_DATA_DIR="${MINIX_DATA_DIR:-$SCRIPT_DIR/data/minix3-x86}"
@@ -121,11 +121,6 @@ Użycie:
   ./minix.sh export             Wyeksportuj zmienione pliki do archiwum
   ./minix.sh copy-image [CEL]   Skopiuj aktualny obraz na wskazany nośnik/ścieżkę
 
-Uwagi:
-  - Brak selektora profilu zachowuje MINIX 2.0.3
-  - Profil minix3 używa gotowego obrazu MINIX 3 x86; minix3-x86 jest aliasem
-  - Profile przechowują obrazy, mountpointy i kopie w oddzielnych katalogach
-  - Operacje na obrazach wymagają praw administratora
 HELP
 }
 
@@ -164,37 +159,47 @@ prepare_data_directory() {
     }
 }
 
+image_file_exists() {
+    local image_name="$1"
+
+    if [[ "$image_name" == /* ]]; then
+        [[ -f "$image_name" ]]
+        return
+    fi
+    [[ -f "$MINIX_DATA_DIR/$image_name" ]]
+}
+
 ensure_qemu() {
     require_command "$QEMU_CMD"
 }
 
 validate_image_size() {
-    local image="$1" expected_size="$2" description="$3" actual_size
+    local image="$1" expected_size="$2" actual_size
     if [[ "$expected_size" == 0 ]]; then
         return 0
     fi
     if [[ ! "$expected_size" =~ ^[0-9]+$ ]]; then
-        die "Nieprawidłowy oczekiwany rozmiar dla $description: $expected_size"
+        die "Nieprawidłowy oczekiwany rozmiar: $expected_size"
         return 1
     fi
     actual_size="$(wc -c < "$image")" || return 1
     actual_size="${actual_size//[[:space:]]/}"
     if [[ "$actual_size" != "$expected_size" ]]; then
-        die "$description '$image' ma $actual_size bajtów, oczekiwano $expected_size"
+        die "Plik '$image' ma $actual_size bajtów, oczekiwano $expected_size"
         return 1
     fi
 }
 
 validate_source_image_size() {
-    validate_image_size "$1" "$MINIX_SOURCE_IMAGE_SIZE_BYTES" 'Obraz źródłowy'
+    validate_image_size "$1" "$MINIX_SOURCE_IMAGE_SIZE_BYTES"
 }
 
 validate_image_sha256() {
-    local image="$1" expected_sha256="$2" description="$3" actual_sha256
+    local image="$1" expected_sha256="$2" actual_sha256
     local normalized_actual normalized_expected
     [[ -z "$expected_sha256" ]] && return 0
     if [[ ! "$expected_sha256" =~ ^[[:xdigit:]]{64}$ ]]; then
-        die "Nieprawidłowa suma SHA-256 dla $description"
+        die "Nieprawidłowa suma SHA-256 dla '$image'"
         return 1
     fi
     if command -v sha256sum >/dev/null 2>&1; then
@@ -202,40 +207,40 @@ validate_image_sha256() {
     elif command -v shasum >/dev/null 2>&1; then
         actual_sha256="$(shasum -a 256 "$image" | awk '{print $1}')" || return 1
     else
-        die "Brak sha256sum/shasum do weryfikacji $description"
+        die "Brak sha256sum/shasum do weryfikacji '$image'"
         return 1
     fi
     normalized_actual="$(printf '%s' "$actual_sha256" | tr '[:upper:]' '[:lower:]')"
     normalized_expected="$(printf '%s' "$expected_sha256" | tr '[:upper:]' '[:lower:]')"
     if [[ "$normalized_actual" != "$normalized_expected" ]]; then
-        die "Suma SHA-256 $description nie jest zgodna (otrzymano $actual_sha256)"
+        die "Suma SHA-256 pliku '$image' nie jest zgodna (otrzymano $actual_sha256)"
         return 1
     fi
 }
 
 download_image_to() {
     local image_name="$1" image_url="$2" compression="$3" expected_size="$4"
-    local expected_sha256="$5" description="$6"
+    local expected_sha256="$5"
     local temporary temporary_archive
 
     if [[ -f "$image_name" ]]; then
-        validate_image_size "$image_name" "$expected_size" "$description" \
-            && validate_image_sha256 "$image_name" "$expected_sha256" "$description"
+        validate_image_size "$image_name" "$expected_size" \
+            && validate_image_sha256 "$image_name" "$expected_sha256"
         return $?
     fi
     if [[ -z "$image_url" ]]; then
-        die "Brak $description '$image_name'; skopiuj plik do katalogu $MINIX_DATA_DIR"
+        die "Brak pliku '$image_name'; skopiuj go do katalogu $MINIX_DATA_DIR"
         return 1
     fi
     require_command wget || return 1
     if [[ "$compression" != '' && "$compression" != bzip2 ]]; then
-        die "Nieobsługiwany format kompresji $description: $compression"
+        die "Nieobsługiwany format kompresji: $compression"
         return 1
     fi
     if [[ "$compression" == bzip2 ]]; then
         require_command bzip2 || return 1
     fi
-    echo "Brak $description ($image_name), pobieram"
+    echo "Brak pliku '$image_name', pobieram"
     while true; do
         temporary="$(mktemp "${image_name}.part.XXXXXX")" || {
             die "Nie można utworzyć pliku tymczasowego obok $image_name"
@@ -247,35 +252,35 @@ download_image_to() {
                 rm -f -- "$temporary"
                 return 1
             }
-            if ! wget -O "$temporary_archive" "$image_url" \
-                || ! bzip2 -t "$temporary_archive"; then
+            if ! wget -O "$temporary_archive" "$image_url"; then
                 rm -f -- "$temporary_archive" "$temporary"
-                echo "Nie udało się pobrać lub sprawdzić $description"
+                echo "Nie udało się pobrać pliku '$image_name'"
                 read -r -p 'Naciśnij Enter, aby spróbować ponownie, lub Ctrl+C, aby przerwać' || return 1
                 continue
             fi
+            echo "Rozpakowuję i weryfikuję plik '$image_name'..."
             if ! bzip2 -dc "$temporary_archive" > "$temporary" || [[ ! -s "$temporary" ]]; then
                 rm -f -- "$temporary_archive" "$temporary"
-                echo "Nie udało się rozpakować $description"
+                echo "Nie udało się rozpakować lub sprawdzić pliku '$image_name'"
                 read -r -p 'Naciśnij Enter, aby spróbować ponownie, lub Ctrl+C, aby przerwać' || return 1
                 continue
             fi
             rm -f -- "$temporary_archive"
         elif ! wget -O "$temporary" "$image_url" || [[ ! -s "$temporary" ]]; then
             rm -f -- "$temporary"
-            echo "Nie udało się pobrać $description"
+            echo "Nie udało się pobrać pliku '$image_name'"
             read -r -p 'Naciśnij Enter, aby spróbować ponownie, lub Ctrl+C, aby przerwać' || return 1
             continue
         fi
 
-        if ! validate_image_size "$temporary" "$expected_size" "$description" \
-            || ! validate_image_sha256 "$temporary" "$expected_sha256" "$description"; then
+        if ! validate_image_size "$temporary" "$expected_size" \
+            || ! validate_image_sha256 "$temporary" "$expected_sha256"; then
             rm -f -- "$temporary" "$temporary_archive"
             return 1
         fi
         mv -- "$temporary" "$image_name" || {
             rm -f -- "$temporary"
-            die "Nie można zapisać $description: $image_name"
+            die "Nie można zapisać pliku '$image_name'"
             return 1
         }
         return 0
@@ -285,7 +290,7 @@ download_image_to() {
 ensure_source_image() {
     download_image_to "$MINIX_SOURCE_IMAGE_NAME" "$MINIX_SOURCE_URL" \
         "$MINIX_SOURCE_COMPRESSION" "$MINIX_SOURCE_IMAGE_SIZE_BYTES" \
-        "$MINIX_SOURCE_SHA256" 'obraz źródłowy'
+        "$MINIX_SOURCE_SHA256"
 }
 
 ensure_working_image() {
@@ -293,6 +298,7 @@ ensure_working_image() {
     if [[ ! -f "$MINIX_CUR_NAME" ]]; then
         local temporary
         temporary="$(mktemp "${MINIX_CUR_NAME}.part.XXXXXX")" || return 1
+        echo 'Tworzę roboczą kopię obrazu...'
         if ! cp -v -- "$MINIX_SOURCE_IMAGE_NAME" "$temporary"; then
             rm -f -- "$temporary"
             return 1
@@ -437,6 +443,7 @@ image_create_backup() {
         backup_filename="$MINIX_AUTO_BACKUP_DIR/${MINIX_CUR_NAME}_${backup_timestamp}_${collision_suffix}"
         collision_suffix=$((collision_suffix + 1))
     done
+    echo 'Tworzę automatyczną kopię obrazu...'
     cp -v -- "$MINIX_CUR_NAME" "$backup_filename" || return 1
 
     backup_count="$(find "$MINIX_AUTO_BACKUP_DIR" -maxdepth 1 -type f | wc -l)"
@@ -796,6 +803,7 @@ action_status() {
     local auto_backup_count=0 named_backup_count=0
     local qemu_state='niedostępne'
     local mount_state='niezamontowany'
+    local source_image_state='brak' working_image_state='brak'
     local auto_backup_dir="$MINIX_AUTO_BACKUP_DIR"
     local named_backup_dir="$MINIX_BACKUP_DIR"
 
@@ -807,6 +815,12 @@ action_status() {
     if image_is_mounted; then
         mount_state='zamontowany (według tabeli mount)'
     fi
+    if image_file_exists "$MINIX_SOURCE_IMAGE_NAME"; then
+        source_image_state='istnieje'
+    fi
+    if image_file_exists "$MINIX_CUR_NAME"; then
+        working_image_state='istnieje'
+    fi
     if [[ -d "$auto_backup_dir" ]]; then
         auto_backup_count="$(find "$auto_backup_dir" -maxdepth 1 -type f | wc -l)"
     fi
@@ -817,8 +831,8 @@ action_status() {
     printf '%-25s %s\n' 'Profil:' "$MINIX_PROFILE"
     printf '%-25s %s\n' 'Katalog danych:' "$MINIX_DATA_DIR"
     printf '%-25s %s\n' 'QEMU:' "$qemu_state"
-    printf '%-25s %s\n' 'Obraz źródłowy:' "$([[ -f "$MINIX_DATA_DIR/$MINIX_SOURCE_IMAGE_NAME" ]] && echo 'istnieje' || echo 'brak')"
-    printf '%-25s %s\n' 'Obraz roboczy:' "$([[ -f "$MINIX_DATA_DIR/$MINIX_CUR_NAME" ]] && echo 'istnieje' || echo 'brak')"
+    printf '%-28s %s\n' 'Obraz źródłowy:' "$source_image_state"
+    printf '%-25s %s\n' 'Obraz roboczy:' "$working_image_state"
     printf '%-25s %s\n' 'Punkt montowania:' "$mount_state"
     printf '%-25s %s\n' 'Kopie automatyczne:' "$auto_backup_count"
     printf '%-25s %s\n' 'Kopie nazwane:' "$named_backup_count"

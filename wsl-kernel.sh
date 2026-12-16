@@ -10,7 +10,7 @@
 set -euo pipefail
 
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/${BASH_SOURCE[0]##*/}"
-RELEASE_BASE_URL=${RELEASE_BASE_URL:-https://github.com/mmuchowicz/minix-toolkit/releases/latest/download}
+RELEASE_BASE_URL=${RELEASE_BASE_URL:-https://github.com/mmuchowicz/minix-toolkit/releases/download}
 DOWNLOAD_DIR=${DOWNLOAD_DIR:-$HOME/.cache/minix-toolkit/wsl-kernel}
 WIN_KERNEL_SUBDIR='.wsl-kernels'
 
@@ -60,19 +60,30 @@ release_asset() {
     esac
 }
 
+release_tag() {
+    local arch="${1:-$(uname -m)}"
+    case $arch in
+        x86_64)  printf 'wsl-kernel-x86_64-v1\n' ;;
+        aarch64) printf 'wsl-kernel-arm-v1\n' ;;
+        *) die "Nieobsługiwana architektura: $arch" ;;
+    esac
+}
+
 download_release_kernel() {
-    local asset destination temporary
-    asset=$(release_asset) || die 'Nie można dobrać jądra dla tej architektury'
+    local arch asset tag destination temporary
+    arch=$(uname -m)
+    asset=$(release_asset "$arch") || die 'Nie można dobrać jądra dla tej architektury'
+    tag=$(release_tag "$arch") || die 'Nie można dobrać wydania dla tej architektury'
     command -v wget >/dev/null 2>&1 || die 'Do pobrania jądra wymagane jest wget'
     mkdir -p -- "$DOWNLOAD_DIR" || die "Nie można utworzyć katalogu pobierania: $DOWNLOAD_DIR"
     temporary=$(mktemp -d "$DOWNLOAD_DIR/.download.XXXXXX") \
         || die "Nie można utworzyć tymczasowego katalogu pobierania w $DOWNLOAD_DIR"
 
-    info "Pobieram jądro dla $(uname -m) z GitHub Release" >&2
-    if ! wget -q -O "$temporary/$asset" "${RELEASE_BASE_URL%/}/$asset" \
-        || ! wget -q -O "$temporary/$asset.sha256" "${RELEASE_BASE_URL%/}/$asset.sha256"; then
+    info "Pobieram jądro dla $arch z wydania $tag" >&2
+    if ! wget -q -O "$temporary/$asset" "${RELEASE_BASE_URL%/}/$tag/$asset" \
+        || ! wget -q -O "$temporary/$asset.sha256" "${RELEASE_BASE_URL%/}/$tag/$asset.sha256"; then
         rm -rf -- "$temporary"
-        die "Nie udało się pobrać jądra lub sumy kontrolnej z GitHub Release"
+        die "Nie udało się pobrać jądra lub sumy kontrolnej z wydania $tag"
     fi
     if ! awk -v asset="$asset" '
         NF != 2 || length($1) != 64 || $1 !~ /^[[:xdigit:]]+$/ || $2 != asset { exit 1 }
@@ -171,7 +182,6 @@ wslconfig_unset_kernel() {
     wslconfig_commit "$file" "$input" "$output"
 }
 
-# install / uninstall
 cmd_install() {
     require_wsl
     local src
@@ -236,7 +246,7 @@ cmd_uninstall() {
     echo "Teraz wpisz w wierszu poleceń:  wsl.exe --shutdown"
 }
 
-cmd_help() { sed -n '3,10{s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; }
+cmd_help() { sed -n '3,8{s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; }
 
 main() {
     case "${1:-help}" in

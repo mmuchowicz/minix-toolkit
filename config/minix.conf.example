@@ -20,7 +20,7 @@ MINIX_DATE_FORMAT="+%Y_%m_%d_%H_%M_%S"
 # Katalog punktu montowania jest również tworzony w katalogu MINIX_DATA_DIR, jeśli jest podany jako ścieżka względna
 MINIX_CUR_NAME="minix203.img.cur"
 MINIX_SOURCE_IMAGE_NAME="minix203.img.ori"
-MINIX_USR_LOCAL_DIR="minix_usr"
+MINIX_USR_LOCAL_DIR="root"
 
 # Ustawienia montowania systemu plików MINIX
 MINIX_FILESYSTEM_TYPE="minix"
